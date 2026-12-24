@@ -18,7 +18,7 @@ from .store import Problem, digest, encode, token
 
 WEB=Path(__file__).resolve().parent.parent/"web"
 MIME={"index.html":"text/html","style.css":"text/css","app.js":"text/javascript",
-      "report.js":"text/javascript","review.html":"text/html"}
+      "report.js":"text/javascript","review.html":"text/html","favicon.svg":"image/svg+xml"}
 TITLES={"imported":"确认目标与分区","frozen":"确认特征画像","analyzed":"配置并确认训练",
         "trained":"查看验证并确认下一步","locked":"在本机确认留出评估","evaluated":"复核解释，生成报告",
         "reported":"查看评审报告"}
