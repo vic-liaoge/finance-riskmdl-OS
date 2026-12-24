@@ -9,10 +9,11 @@ FILE=Path(__file__).with_name('defaults.json')
 
 def validate(d):
     if not isinstance(d,dict) or d.keys()!={"schema_version","split_ratios","seed","algorithm","objective",
-                                            "trial_budget","threshold","shap_limit","report_days"}:
+                                            "trial_budget","feature_adjustment_limit","threshold",
+                                            "shap_limit","report_days"}:
         raise ValueError("配置字段集合不匹配，请检查说明书的默认配置区。")
     for k,lo,hi in (("schema_version",1,1),("seed",0,2147483647),("trial_budget",1,50),
-                    ("shap_limit",30,5000000),("report_days",1,90)):
+                    ("feature_adjustment_limit",1,20),("shap_limit",30,5000000),("report_days",1,90)):
         if type(d[k]) is not int or not lo<=d[k]<=hi:
             raise ValueError(f"{k} 需要 {lo} 至 {hi} 的整数")
     ratios=d["split_ratios"]

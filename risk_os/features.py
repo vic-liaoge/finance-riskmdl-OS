@@ -365,6 +365,59 @@ def analyze(folder,rules=None,progress=None):
     return rows,pipeline
 
 
+def analyze_one(folder,name,rule,progress=None):
+    """Fit exactly one feature on the training partition.
+
+    This is the feature-level boundary used by rule adjustments.  It does not
+    refit, rewrite or re-evaluate any other feature's rules or statistics.
+    """
+    digest,names,columns,maps,flags,y=_read_training(folder,progress)
+    if name not in names:
+        raise ValueError('特征不在训练字段中')
+    accepted={'fill','special','lower','upper','lower_q','upper_q','method','cuts','max_bins','groups'}
+    if not isinstance(rule,dict) or set(rule)-accepted:
+        raise ValueError('不支持的特征参数')
+    j=names.index(name)
+    rng=random.Random(42)
+    sample=sorted(rng.sample(range(len(y)),min(2000,len(y))))
+    k=rule.get('max_bins',10)
+    if type(k) is not int or not 2<=k<=20:
+        raise ValueError('自动分箱数应为 2 到 20 的整数')
+    _notify(progress,.1,f'计算当前特征 {name}')
+    if maps[j] is None:
+        if 'groups' in rule:
+            raise ValueError('数值字段不接受类别合并')
+        stats,spec,counts,titles,ranks=_numeric_fit(columns[j],y,rule,k,sample)
+    else:
+        stats,spec,counts,titles,ranks=_category_fit(columns[j],maps[j],flags[j],y,rule,k)
+    if sum(map(sum,counts))!=len(y):
+        raise ValueError('特征分箱未覆盖完整训练数据')
+    weights,parts=_woe(counts)
+    iv=math.fsum(parts)
+    totals=[sum(c) for c in counts]
+    spec.update(weights=weights,counts=totals,
+                usable=not flags[j] and sum(c>0 for c in totals)>1)
+    bins=_bins(counts,titles,weights,parts)
+    missing_rate=stats['missing']/len(y)
+    warnings=[]
+    if not spec['usable']:
+        warnings.append('类别数过多' if flags[j] else '特征仅有一个有效分箱')
+    if iv>=.5:
+        warnings.append('高 IV，请复核可得时点与标签穿越')
+    elif iv<.02:
+        warnings.append('训练 IV 较低，请复核业务意义')
+    if missing_rate>=.5:
+        warnings.append('训练缺失率达到 50%')
+    if any(row['suppressed'] for row in bins):
+        warnings.append('稀疏箱及必要互补箱的明细已隐藏')
+    advice='剔除' if not spec['usable'] else ('观察' if warnings else '保留')
+    row=dict(name=name,kind=spec['kind'],n=len(y),missing_rate=missing_rate,
+             iv=iv,bins=bins,related=[],recommendation=advice,warnings=warnings,
+             usable=spec['usable'],correlation_n=len(sample),**stats)
+    _notify(progress,1,f'当前特征 {name} 已更新')
+    return row,spec,digest
+
+
 def _encoder(spec):
     weights=spec['weights']
     if spec['kind']=='category':

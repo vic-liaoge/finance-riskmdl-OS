@@ -5,6 +5,7 @@
   "algorithm": "lr",
   "objective": "ap",
   "trial_budget": 8,
+  "feature_adjustment_limit": 5,
   "threshold": 0.5,
   "shap_limit": 1000,
   "report_days": 7

@@ -1,5 +1,6 @@
 """Application workflow. Only a committed job advances a project revision."""
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 import csv
 import hashlib
 import io
@@ -12,6 +13,7 @@ import re
 from datetime import date,timedelta
 
 from . import dataset, features, models, evaluation, insights
+from .config import defaults
 from .store import Workspace, Problem, token, digest, encode, read_obj, write_obj
 
 
@@ -59,6 +61,83 @@ def candidate(s):
     t=s["training"]
     return digest([s["run"],s["model_digest"],s["pipeline"],s["pipeline_digest"],s["config"],
                    s["selected"],t["params"],t["threshold"],t["algo"],t["train"]["reference"]])
+
+
+def _version_content(name,parent_id,rule,spec,row,train_digest):
+    return digest([name,parent_id,rule,spec,row,train_digest])
+
+
+def _new_version(s,name,row,spec,rule,parent_id,kind,reason,train_digest):
+    """Return an immutable feature version, reusing identical content."""
+    content=_version_content(name,parent_id,rule,spec,row,train_digest)
+    versions=s.setdefault("feature_versions",{}).setdefault(name,[])
+    for old in versions:
+        if old["digest"]==content and old["parent_id"]==parent_id:
+            return old
+    number=max((v["number"] for v in versions),default=0)+1
+    version=dict(id="fv_"+content[:16],feature=name,number=number,parent_id=parent_id,
+                 kind=kind,created_at=int(time.time()),reason=str(reason or "")[:300],
+                 rules=deepcopy(rule),analysis=deepcopy(row),spec=deepcopy(spec),
+                 digest=content,train_digest=train_digest)
+    versions.append(version)
+    return version
+
+
+def _feature_view(s,name):
+    versions=s["feature_versions"][name]
+    active=s["active_rule_versions"][name]
+    version=next(v for v in versions if v["id"]==active)
+    row=deepcopy(version["analysis"])
+    adjustments=sum(v["kind"]=="adjust" for v in versions)
+    row.update(
+        version_id=version["id"],version_number=version["number"],
+        adjustment_count=adjustments,
+        adjusted=version["kind"]=="adjust" or bool(version["rules"]),
+        history=[dict(id=v["number"],version_id=v["id"],rules=deepcopy(v["rules"]),
+                      feature={"iv":v["analysis"].get("iv")},created_at=v["created_at"],
+                      reason=v["reason"],kind=v["kind"])
+                 for v in versions if v["id"]!=active],
+        versions=[dict(id=v["id"],number=v["number"],kind=v["kind"],
+                       created_at=v["created_at"],reason=v["reason"],rules=deepcopy(v["rules"]),
+                       iv=v["analysis"].get("iv"),digest=v["digest"],
+                       active=v["id"]==active) for v in versions],
+    )
+    return row
+
+
+def _register_rule_set(s):
+    entries={name:s["active_rule_versions"][name] for name in s.get("features_order",[])}
+    if not entries:
+        entries={name:s["active_rule_versions"][name] for name in s["active_rule_versions"]}
+    dig=digest([[name,entries[name]] for name in sorted(entries)])
+    rid="rs_"+dig[:16]
+    s.setdefault("rule_sets",{})[rid]=dict(id=rid,digest=dig,
+        feature_versions=dict(entries),created_at=int(time.time()))
+    s["current_rule_set"]=rid
+    s["rules"]={name:deepcopy(s["feature_versions"][name][
+        next(i for i,v in enumerate(s["feature_versions"][name]) if v["id"]==vid)]["rules"])
+        for name,vid in entries.items()}
+
+
+def _invalidate_downstream(s):
+    remove(s,"training","run","model_digest","shap","locked","test","report","band_config",
+           "retrain_from")
+    if "selected" in s:
+        usable={name for name in s.get("active_rule_versions",{})
+                if next(f for f in s["features"] if f["name"]==name)["usable"]}
+        s["selected"]=[name for name in s["selected"] if name in usable]
+    s["stage"]="analyzed"
+
+
+def _apply_version(s,name,version,pipe,work):
+    pipe["features"][name]=deepcopy(version["spec"])
+    write_obj(work/"pipeline.json",pipe)
+    s["pipeline"]=work.name
+    s["pipeline_digest"]=digest(pipe)
+    s["active_rule_versions"][name]=version["id"]
+    s["features"]=[_feature_view(s,n) for n in s["features_order"]]
+    _register_rule_set(s)
+    _invalidate_downstream(s)
 
 
 class Cancelled(Exception):
@@ -141,7 +220,8 @@ class Engine(Workspace):
         return {"name":dest.name,"role":role,"sha256":sha,"bytes":dest.stat().st_size}
 
     def submit(self,pid,revision,key,action,args,wait=False):
-        if action not in {"freeze","analyze","train","explain","lock","evaluate","report","refresh_eval","reband"}:
+        if action not in {"freeze","analyze","adjust_feature","use_version","train","explain","lock",
+                          "evaluate","report","refresh_eval","reband"}:
             raise Problem("未知操作。")
         if not isinstance(key,str) or not 8<=len(key)<=100 or not isinstance(args,dict):
             raise Problem("无效的操作请求。")
@@ -196,6 +276,11 @@ class Engine(Workspace):
                 s=self.read(c,pid)
                 fp=c.execute("SELECT fingerprint FROM projects WHERE id=?",(pid,)).fetchone()[0]
             self.compute(s,fp,work,action,args,progress)
+            if s.pop("_no_op",False):
+                with self.tx() as c:
+                    c.execute("UPDATE jobs SET status='succeeded',message='规则未变化，保留当前版本',progress=1 WHERE id=?",(jid,))
+                    self.audit(c,pid,"noop_"+action,jid)
+                return
             progress(1,"正在提交版本")
             with self.tx() as c:
                 if c.execute("SELECT status FROM jobs WHERE id=?",(jid,)).fetchone()[0]=="cancelling":
@@ -257,7 +342,10 @@ class Engine(Workspace):
                     raise Problem("源文件已变化，请重新导入。")
             summary=dataset.freeze(folder/"source.csv",work,cfg,progress)
             s.update(config=cfg,business=business,summary=summary,split=work.name,stage="frozen")
-            remove(s,"features","pipeline","pipeline_digest","rules","selected","training","run","model_digest","shap","locked","test","report")
+            remove(s,"features","pipeline","pipeline_digest","rules","selected","training","run",
+                   "model_digest","shap","locked","test","report","feature_versions",
+                   "active_rule_versions","rule_sets","current_rule_set","features_order",
+                   "feature_history")
             return
         if not s.get("split"):
             raise Problem("请先冻结样本。")
@@ -266,27 +354,65 @@ class Engine(Workspace):
             rules=args.get("rules",{})
             if not isinstance(rules,dict) or set(rules)-set(s["summary"]["features"]):
                 raise Problem("特征处理方案无效。")
-            prior=s.get("features") or []
-            history=s.get("feature_history",{})
-            if prior:
-                for f in prior:
-                    old=history.setdefault(f["name"],[])
-                    old.append({"id":len(old)+1,"rules":(s.get("rules") or {}).get(f["name"],{}),"feature":f})
             public,pipe=features.analyze(part,rules,progress)
             write_obj(work/"pipeline.json",pipe)
-            remove(s,"training","run","model_digest","shap","locked","test","report")
-            s["pipeline_digest"]=digest(pipe)
             selected=[r["name"] for r in public if r.get("recommendation")=="保留"]
-            for f in public:
-                old=history.get(f["name"],[])
-                f["adjustment_count"]=len(old)
-                f["adjusted"]=bool((rules or {}).get(f["name"]))
-                f["history"]=old
-            s.update(features=public,pipeline=work.name,rules=rules,feature_history=history,selected=selected,stage="analyzed")
+            for row in public:
+                name=row["name"]
+                rule=deepcopy((rules or {}).get(name,{}))
+                prior=s.get("active_rule_versions",{}).get(name)
+                version=_new_version(s,name,row,pipe["features"][name],rule,prior,
+                                     "initial" if prior is None else "global","全量分析",
+                                     pipe["train_digest"])
+                s.setdefault("active_rule_versions",{})[name]=version["id"]
+            s["features_order"]=[row["name"] for row in public]
+            s["features"]=[_feature_view(s,row["name"]) for row in public]
+            s["pipeline_digest"]=digest(pipe)
+            _register_rule_set(s)
+            _invalidate_downstream(s)
+            s.update(pipeline=work.name,selected=selected)
+            s.pop("feature_history",None)
             return
         if not s.get("pipeline"):
             raise Problem("请先计算特征画像。")
         pipe=evidence(folder/s["pipeline"]/"pipeline.json",s.get("pipeline_digest"))
+        if action in ("adjust_feature","use_version"):
+            name=args.get("feature")
+            versions=s.get("feature_versions",{}).get(name)
+            if not versions or name not in s.get("active_rule_versions",{}):
+                raise Problem("请先完成特征分析。")
+            if action=="use_version":
+                version=next((v for v in versions if v["id"]==args.get("version_id")),None)
+                if version is None:
+                    raise Problem("找不到该特征规则版本。")
+            else:
+                parent=next((v for v in versions if v["id"]==args.get("parent_version")),None)
+                rule=args.get("rule")
+                if parent is None or not isinstance(rule,dict):
+                    raise Problem("父规则版本或处理规则无效。")
+                if rule==parent["rules"]:
+                    version=parent
+                else:
+                    version=next((v for v in versions if v["parent_id"]==parent["id"]
+                                  and v["rules"]==rule),None)
+                    if version is None:
+                        limit=defaults()["feature_adjustment_limit"]
+                        used=sum(v["kind"]=="adjust" for v in versions)
+                        if used>=limit:
+                            raise Problem(f"当前特征已达到 {limit} 次调整上限，请选择已有版本用于训练。")
+                        row,spec,train_digest=features.analyze_one(part,name,rule,progress)
+                        if train_digest!=pipe["train_digest"]:
+                            raise Problem("特征规则与当前训练数据版本不一致。")
+                        row["related"]=deepcopy(parent["analysis"].get("related",[]))
+                        version=_new_version(s,name,row,spec,rule,parent["id"],"adjust",
+                                             args.get("reason",""),train_digest)
+            if version["train_digest"]!=pipe["train_digest"]:
+                raise Problem("该规则版本与当前训练数据版本不一致。")
+            if s["active_rule_versions"][name]==version["id"]:
+                s["_no_op"]=True
+                return
+            _apply_version(s,name,version,pipe,work)
+            return
         if action=="train":
             self.train(s,work,part,pipe,args,progress)
             return
@@ -394,6 +520,12 @@ class Engine(Workspace):
         return kept, trace
 
     def train(self,s,work,part,pipe,args,progress):
+        current_rule_set=s.get("current_rule_set")
+        if args.get("rule_set_id") is not None and args["rule_set_id"]!=current_rule_set:
+            raise Problem("规则版本集已变化，请刷新并重新确认训练。")
+        rule_set=s.get("rule_sets",{}).get(current_rule_set) if current_rule_set else None
+        if current_rule_set and rule_set is None:
+            raise Problem("当前规则版本集缺失，请重新分析特征。")
         selected=args.get("selected")
         if not isinstance(selected,list) or not selected or len(set(selected))!=len(selected):
             raise Problem("请选择至少一个不重复的特征。")
@@ -481,6 +613,9 @@ class Engine(Workspace):
                     train=train,validation=validation,trials=trials,winner=winner,method=method,
                     space=space,seed=seed,elapsed=round(time.monotonic()-start,2),
                     selection_method=screening,max_features=max_features,screening_trace=screening_trace,
-                    candidate_features=candidate_features)
+                    candidate_features=candidate_features,rule_set=(
+                        dict(id=rule_set["id"],digest=rule_set["digest"],
+                             feature_versions=dict(rule_set["feature_versions"]))
+                        if rule_set else None))
         remove(s,"shap","locked","test","report")
         s.update(selected=selected,training=result,model_digest=digest(restored),run=work.name,stage="trained")
