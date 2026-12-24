@@ -1,0 +1,6 @@
+# Additional backends only. Direct pins, not a transitive lock.
+numpy==2.2.6
+scipy==1.15.3
+xgboost==3.0.4
+lightgbm==4.6.0
+optuna==4.5.0

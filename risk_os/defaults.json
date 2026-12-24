@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "split_ratios": [70, 15, 15],
+  "seed": 42,
+  "algorithm": "lr",
+  "objective": "ap",
+  "trial_budget": 8,
+  "threshold": 0.5,
+  "shap_limit": 1000,
+  "report_days": 7
+}
