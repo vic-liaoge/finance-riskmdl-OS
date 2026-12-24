@@ -27,6 +27,39 @@ function bars(items,perc=false){
  const max=Math.max(...items.map(r=>r[1]||0),1e-9);
  return `<div class="bars">${items.map(([label,x])=>`<div class="bar"><span title="${h(label)}">${h(label)}</span><div class="track"><i style="width:${100*(x||0)/max}%"></i></div><span>${perc?pct(x):fmt(x)}</span></div>`).join('')}</div>`;
 }
+function niceCeil(x){
+ if(!(x>0)||!Number.isFinite(x))return 1;
+ const p=Math.pow(10,Math.floor(Math.log10(x))),q=x/p;
+ return (q<=1?1:q<=2?2:q<=2.5?2.5:q<=5?5:10)*p;
+}
+function binChart(f){
+ const bins=f.bins||[];
+ if(!bins.length)return info('当前规则没有可展示的分箱。');
+ const W=840,H=310,L=64,R=66,T=28,B=88,width=W-L-R,height=H-T-B;
+ const countMax=niceCeil(Math.max(0,...bins.map(b=>Number.isFinite(b.n)?b.n:0)));
+ const rateMax=niceCeil(Math.max(0,...bins.map(b=>Number.isFinite(b.rate)?b.rate:0)));
+ const slot=width/Math.max(1,bins.length),barWidth=Math.max(4,Math.min(30,slot*.54));
+ const yCount=n=>T+height*(1-n/countMax),yRate=r=>T+height*(1-r/rateMax);
+ let grid='',marks='',line=[],labels='';
+ for(const k of [0,.25,.5,.75,1]){
+  const y=T+height*(1-k);
+  grid+=`<line x1="${L}" x2="${W-R}" y1="${y}" y2="${y}" stroke="#dce6e9"/><text x="${L-8}" y="${y+4}" text-anchor="end" font-size="11" fill="#526776">${h(fmt(countMax*k,countMax<20?1:0))}</text><text x="${W-R+8}" y="${y+4}" font-size="11" fill="#8a5a16">${h(pct(rateMax*k))}</text>`;
+ }
+ bins.forEach((b,i)=>{
+  const cx=L+slot*(i+.5),title=`${b.label}：记录 ${b.n==null?'已抑制':fmt(b.n)}，事件率 ${b.rate==null?'已抑制':pct(b.rate)}`;
+  if(Number.isFinite(b.n)){
+   const top=yCount(b.n);
+   marks+=`<rect x="${cx-barWidth/2}" y="${top}" width="${barWidth}" height="${Math.max(0,T+height-top)}" rx="2" fill="#249879"><title>${h(title)}</title></rect>`;
+  }else marks+=`<text x="${cx}" y="${T+height-6}" text-anchor="middle" font-size="10" fill="#8a5a16">抑制</text>`;
+  if(Number.isFinite(b.rate))line.push([cx,yRate(b.rate),b]);
+  const short=b.label.length>15?b.label.slice(0,14)+'…':b.label;
+  labels+=`<text x="${cx}" y="${T+height+22}" text-anchor="end" font-size="11" fill="#526776" transform="rotate(-32 ${cx} ${T+height+22})"><title>${h(b.label)}</title>${h(short)}</text>`;
+ });
+ const points=line.map(p=>`${p[0]},${p[1]}`).join(' ');
+ const dots=line.map(([x,y,b])=>`<circle cx="${x}" cy="${y}" r="3.5" fill="#d88718" stroke="#fff" stroke-width="1.2"><title>${h(b.label+'：事件率 '+pct(b.rate))}</title></circle>`).join('');
+ return `<div class="combo-chart"><div class="chart-legend"><span><i class="legend-bar"></i>记录数（左轴）</span><span><i class="legend-line"></i>事件率（右轴）</span></div>
+ <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${h(f.name)} 分箱记录数与事件率组合图">${grid}${marks}<polyline fill="none" stroke="#d88718" stroke-width="2.2" points="${points}"/>${dots}${labels}</svg></div>`;
+}
 function notice(text){$('notice').hidden=false;$('notice').textContent=text;clearTimeout(tipsTimer);tipsTimer=setTimeout(()=>$('notice').hidden=true,6500)}
 function fault(e){if($('modal').open)$('modal-error').textContent=e.message;else notice(e.message)}
 const on=(id,fn,event='click')=>{if($(id))$(id).addEventListener(event,async e=>{try{await fn(e)}catch(err){fault(err)}})};
@@ -263,21 +296,31 @@ function numbers(value){
  return data;
 }
 function editFeature(f){
- const num=f.kind==='numeric', r=state.rules[f.name]||{};
+ const num=f.kind==='numeric', r=state.rules[f.name]||{}, versions=f.versions||[];
+ const limit=init.defaults.feature_adjustment_limit||5;
  const detail=num?table(['统计量','值','统计量','值'],[['均值',fmt(f.mean),'标准差',fmt(f.std)],['最小',fmt(f.min),'最大',fmt(f.max)],['P1',fmt(f.p01),'P99',fmt(f.p99)],['P5',fmt(f.p05),'P95',fmt(f.p95)],['P25',fmt(f.p25),'P75',fmt(f.p75)],['中位数',fmt(f.median),'CV',fmt(f.cv)]]):'';
  const bins=table(['区间 / 类别','记录','事件','事件率','WOE','IV'],f.bins.map(b=>[h(b.label),fmt(b.n),fmt(b.events),pct(b.rate),fmt(b.woe),fmt(b.iv)]));
  const woeChart=bars(f.bins.filter(b=>Number.isFinite(b.woe)).map(b=>[b.label,b.woe]));
- const history=(f.history||[]).length?'<h3>调整历史（训练段快照）</h3>'+table(['版本','调整规则','当时 IV'],f.history.map(v=>[v.id,h(JSON.stringify(v.rules||{})),fmt(v.feature?.iv)])) : info('暂无历史调整。当前规则应用后会生成快照。');
+ const history=versions.length?'<h3>规则版本与调整历史 · 当前 v'+f.version_number+'</h3>'+
+  table(['版本','状态 / 来源','当时 IV','规则','原因','时间','操作'],versions.map((v,i)=>[
+   'v'+v.number,v.active?'当前':'历史 · '+(v.kind==='adjust'?'手工调整':v.kind==='global'?'全量重分析':'初始'),fmt(v.iv),
+   `<span title="${h(JSON.stringify(v.rules||{}))}">${h(JSON.stringify(v.rules||{}))}</span>`,h(v.reason||'—'),
+   v.created_at?new Date(v.created_at*1000).toLocaleString():'—',v.active?'—':btn('用于训练','usev'+i,'link')])):
+  info('暂无规则版本。');
  const cap=(k,title)=>`<div>${select(title,k+'Kind',[['value','常数'],['q','分位点（0 到 1）']],r[k+'_q']!=null?'q':'value')}${field('留空不截断',k,r[k+'_q']??r[k]??'','number','step="any"')}</div>`;
  const form=field('最大自动箱数（2–20）','maxBins',r.max_bins??10,'number')+(num?
  select('分箱方式','method',[['quantile','等频'],['width','等距'],['tree','监督树'],['manual','手工切点']],f.method)+
  field('手工切点（升序，逗号分隔）','cuts',f.cuts.join(', '))+field('特殊值并入缺失','special',(r.special||[]).join(', '))+
  select('缺失处理','fill',[['missing','缺失单箱'],['median','中位数'],['mean','均值'],['custom','常数']],typeof r.fill==='number'?'custom':r.fill||'missing')+
  field('常数填充值','constant',typeof r.fill==='number'?r.fill:0,'number','step="any"')+cap('lower','下限盖帽')+cap('upper','上限盖帽'):
- field('合并别名，例如 C01+C02,C03','groups',(r.groups||[]).map(g=>g.join('+')).join(',')));
- dialog(f.name,tips(f.warnings)+detail+(f.related?.length?info('秩相关 '+f.related.map(x=>x.name+' '+fmt(x.rho)).join('，')):'')+
- '<h3>训练分箱 · IV '+fmt(f.iv)+'</h3>'+woeChart+bins+history+'<h3>编辑处理规则</h3><div class="form">'+form+'</div>'+
- info('重新分析全部候选变量，撤销当前训练结果。旧版本可查，已使用的测试集不会重置。','callout'),'应用并重新分析',async()=>{
+ field('合并别名，例如 C01+C02,C03','groups',(r.groups||[]).map(g=>g.join('+')).join(',')))+
+ field('本次调整原因（用于评审记录）','adjustReason','');
+ dialog(f.name,info(`当前为规则 v${f.version_number}，已单独调整 ${f.adjustment_count} / ${limit} 次。`,'callout')+
+  tips(f.warnings)+detail+(f.related?.length?info('分析时点秩相关 '+f.related.map(x=>x.name+' '+fmt(x.rho)).join('，')):'')+
+  '<h3>分箱记录数与事件率 · 训练段 · 规则 v'+f.version_number+'</h3>'+binChart(f)+bins+
+  '<h3>WOE 与 IV</h3>'+woeChart+history+'<h3>编辑当前特征规则</h3><div class="form">'+form+'</div>'+
+  info('只重算当前特征并生成新的不可变规则版本；其他特征的规则、统计、调整次数与历史不变。应用后当前候选需要重新训练，已使用的测试集不会重置；旧版本和旧报告仍可查看。','callout'),
+  '仅应用当前特征',async()=>{
   const rule={max_bins:+$('maxBins').value};
   if(num){
    rule.method=$('method').value;
@@ -286,11 +329,13 @@ function editFeature(f){
    rule.fill=$('fill').value==='custom'?+$('constant').value:$('fill').value;
    for(const x of ['lower','upper'])if($(x).value!=='')rule[x+($(x+'Kind').value==='q'?'_q':'')]=+$(x).value;
   }else if($('groups').value.trim())rule.groups=$('groups').value.split(/[,，]/).map(g=>g.split('+').map(x=>x.trim()));
-  const pid=state.id;
-  const req={project:pid,revision:state.revision,action:'analyze',key:riskKey(),approved:true,args:{rules:{...state.rules,[f.name]:rule}}};
-  watch((await api('run',req)).id,1,pid);
+  const req={project:state.id,revision:state.revision,action:'adjust_feature',key:riskKey(),approved:true,
+   args:{feature:f.name,parent_version:f.version_id,rule,reason:$('adjustReason').value}};
+  watch((await api('run',req)).id,1,state.id);
  },'返回');
- (f.history||[]).forEach(v=>on('restore'+v.id,()=>{notice('请重新分析该历史规则后再训练。');}));
+ versions.forEach((v,i)=>{if(!v.active)on('usev'+i,()=>confirmRun('use_version',{feature:f.name,version_id:v.id},
+  info(`切换到规则 v${v.number} 用于后续训练。此操作不会新增调整次数，也不会改变其他特征版本。`, 'callout'),1));});
+ if((f.adjustment_count||0)>=limit&&$('accept')){$('accept').disabled=true;$('accept').title='当前特征已达到调整上限，请选择已有版本用于训练。'}
  if(num){
   function conditional(){$('cuts').disabled=$('method').value!=='manual';$('constant').disabled=$('fill').value!=='custom'}
   conditional();on('method',conditional,'change');on('fill',conditional,'change');
@@ -300,7 +345,8 @@ function trainPage(){
  const last=state.training,variants=Object.entries(init.catalog).map(([id,c])=>[id,c.label+(c.available?'':' · 缺少依赖')]);
  const strategies=[['fixed','固定参数'],['grid','网格搜索'],['random','随机搜索'],['tpe',init.tpe?'Optuna TPE':'Optuna TPE · 未安装']];
  $('content').innerHTML=card('入模清单 · '+chosen.size+' 个变量',
- `<div class="model-entry-head"><b>训练前清单复核</b>${btn('修改特征','change','link')}</div><div class="controls">${[...chosen].map(n=>{const f=state.features.find(x=>x.name===n);return `<span class="tag ${f?.adjusted?'manual-adjusted':''}">${h(n)}${f?.adjusted?' · 手动调整':''}</span>`}).join('')}</div>`+
+ `<div class="model-entry-head"><b>训练前清单复核</b>${btn('修改特征','change','link')}</div><div class="controls">${[...chosen].map(n=>{const f=state.features.find(x=>x.name===n);return `<span class="tag ${f?.adjusted?'manual-adjusted':''}">${h(n)}${f?.version_number?' · 规则 v'+f.version_number:''}${f?.adjusted?' · 手动调整':''}</span>`}).join('')}</div>`+
+ info('本次训练固定使用的规则版本集：'+(state.current_rule_set||'—')+'。训练请求会显式携带该版本集，报告可回指每个特征的规则版本。','callout')+
  (state.features.some(f=>chosen.has(f.name)&&f.recommendation==='观察')?info('存在观察项，请核对特殊值、变量时点和冗余。','alert'):'')+
  info('对全部算法统一应用训练段 WOE 转换。自动筛选建议仅供参考。','callout'))+
  card('算法与参数',`<div class="form">${select('模型算法','algo',variants,last?.algo||init.defaults.algorithm)}${select('寻参方式','search',strategies,'fixed')}
@@ -334,7 +380,7 @@ function trainPage(){
    if(method!=='fixed'&&$('s_'+k).value.trim())space[k]=numbers($('s_'+k).value);
   }
   if(method!=='fixed'&&!Object.keys(space).length)throw Error('至少配置一个搜索范围。');
-  const args={algo,params,method,space,budget:method==='fixed'?1:+$('budget').value,objective:$('objective').value,threshold:+$('threshold').value,seed:+$('seed').value,selected:[...chosen],selection_method:$('screening').value,max_features:+$('maxFeatures').value};
+  const args={algo,params,method,space,budget:method==='fixed'?1:+$('budget').value,objective:$('objective').value,threshold:+$('threshold').value,seed:+$('seed').value,selected:[...chosen],selection_method:$('screening').value,max_features:+$('maxFeatures').value,rule_set_id:state.current_rule_set};
   const n=Object.values(space).reduce((a,b)=>a*new Set(b).size,1);
   confirmRun('train',args,info(init.catalog[algo].label+' · 训练段拟合，验证段选优，最多 '+Math.min(n,args.budget)+' 次训练。测试集不会参与。')+
     `<pre>${h(JSON.stringify(args,null,2))}</pre>`,3);

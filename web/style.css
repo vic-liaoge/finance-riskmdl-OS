@@ -55,6 +55,10 @@ th:first-child,td:first-child{text-align:left}tbody tr:hover{background:#f5fbf8}
 td button{font-size:inherit}.tiny{font-size:12px;color:var(--muted)}.bars{display:grid;gap:10px}.bar{display:grid;grid-template-columns:minmax(95px,35%) minmax(40px,1fr) 72px;gap:10px;align-items:center;font-size:13px}
 .bar span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.bar span:last-child{text-align:right}.track{height:13px;border-radius:2px;background:#edf1f4}.track i{display:block;height:100%;background:#189373;border-radius:2px}
 .chart{width:100%;max-height:260px;display:block}
+.combo-chart{border:1px solid var(--line);border-radius:8px;background:#fff;padding:8px 8px 2px;overflow:auto;margin:8px 0 14px}
+.combo-chart svg{display:block;width:100%;min-width:620px;height:auto}
+.chart-legend{display:flex;gap:18px;align-items:center;flex-wrap:wrap;padding:3px 8px 0;color:var(--muted);font-size:12px}.chart-legend span{display:inline-flex;align-items:center;gap:6px}
+.legend-bar{display:inline-block;width:12px;height:12px;background:#249879;border-radius:2px}.legend-line{display:inline-block;width:18px;height:0;border-top:3px solid #d88718}
 .controls{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.controls select,.controls input:not([type=checkbox]){width:auto;max-width:100%}
 progress{width:100%;accent-color:var(--green);height:10px}
 dialog{width:min(710px,95vw);max-height:90vh;color:var(--ink);box-shadow:0 12px 65px #0d263c35}

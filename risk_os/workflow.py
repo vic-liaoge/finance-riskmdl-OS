@@ -99,8 +99,8 @@ def _feature_view(s,name):
                  for v in versions if v["id"]!=active],
         versions=[dict(id=v["id"],number=v["number"],kind=v["kind"],
                        created_at=v["created_at"],reason=v["reason"],rules=deepcopy(v["rules"]),
-                       iv=v["analysis"].get("iv"),digest=v["digest"],
-                       active=v["id"]==active) for v in versions],
+                       iv=v["analysis"].get("iv"),missing_rate=v["analysis"].get("missing_rate"),
+                       digest=v["digest"],active=v["id"]==active) for v in versions],
     )
     return row
 

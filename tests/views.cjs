@@ -51,6 +51,13 @@ for(const snapshot of packet.states){
 assert.ok(comparison(packet.states[3],packet.states[6]).includes('当前减历史'));
 state=packet.states[2];
 for(const f of state.features){editFeature(f);$('modal').close()}
+const numericFeature=state.features.find(f=>f.kind==='numeric');
+const combined=binChart(numericFeature);
+assert.ok(combined.includes('记录数（左轴）'));
+assert.ok(combined.includes('事件率（右轴）'));
+assert.ok(combined.includes('<rect')&&combined.includes('<polyline'));
+assert.ok(state.features.every(f=>f.version_id&&f.version_number>=1));
+assert.ok(state.features.every(f=>Array.isArray(f.versions)&&f.versions.length>=1));
 state=packet.states[3];chosen=new Set(state.selected);navigate(2);
 for(const key of Object.keys(init.catalog)){
  $('algo').value=key;$('algo').handlers.change({});
