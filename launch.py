@@ -11,7 +11,7 @@ def main():
         raise SystemExit("需要 Python 3.12 或 3.13，建议 3.13.13。")
     os.umask(0o077)
     p=argparse.ArgumentParser(description="Risk OS 本地建模工作台")
-    p.add_argument("--home",type=Path,default=Path.home()/".risk-mdl-os"/"v2")
+    p.add_argument("--home",type=Path,default=Path.home()/".risk-mdl-os"/"dsh-v1")
     p.add_argument("--port",type=int,default=0)
     p.add_argument("--mcp",action="store_true")
     p.add_argument("--check",action="store_true")
