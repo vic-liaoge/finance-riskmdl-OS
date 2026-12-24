@@ -83,4 +83,7 @@ vm.runInContext(read("report.js")+"\ndraw(packet.report)",review);
 assert.ok(review.elements.report.innerHTML.includes('评审草稿'));
 assert.ok(review.elements.report.innerHTML.includes('KS 明细'));
 assert.ok(review.elements.report.innerHTML.includes('累计坏占比'));
+assert.ok(review.elements.report.innerHTML.includes('证据附录'));
+assert.ok(review.elements.report.innerHTML.includes('模型训练迭代与候选'));
+assert.ok(review.elements.report.innerHTML.includes('SHAP 解释摘要'));
 console.log("UI contract OK");

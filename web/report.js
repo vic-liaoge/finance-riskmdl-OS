@@ -15,6 +15,52 @@ function ksTable(rows){
   rows.map(r=>[r.band,`${fmt(r.lower)}–${fmt(r.upper)}`,fmt(r.n),fmt(r.events),fmt(r.goods),pct(r.share),pct(r.event_rate),
    fmt(r.cum_events),pct(r.cum_event_share),fmt(r.cum_goods),pct(r.cum_good_share),fmt(r.ks),fmt(r.lift),fmt(r.cumulative_lift),pct(r.cum_capture_rate)]));
 }
+function evidenceHtml(e){
+ if(!e)return '';
+ const lineage=e.lineage||{}, training=e.training||{}, screening=e.screening;
+ let html='<h2>证据附录</h2><p class="muted">以下证据由报告生成时的快照投影而来，不重新计算指标。页面、接口与报告共用同一份规则、KS、筛选和试验结果。</p>';
+ html+='<h3>版本与血缘</h3>'+table(['证据','版本 / 指纹'],[
+  ['报告快照',`${h(e.report?.id||'—')} · revision ${h(e.report?.revision??'—')}`],
+  ['数据来源摘要',h(lineage.source_digest||'—')],['特征管线摘要',h(lineage.pipeline_digest||'—')],
+  ['模型摘要',h(lineage.model_digest||'—')],
+  ['规则版本集',h(lineage.rule_set?.id||training.rule_set?.id||'—')],
+  ['规则版本集摘要',h(lineage.rule_set?.digest||training.rule_set?.digest||'—')],
+  ['各特征使用版本',h(JSON.stringify((lineage.rule_set||training.rule_set||{}).feature_versions||{}))],
+  ['测试访问状态',h(lineage.holdout?.state||'—')]]);
+ if(e.limits&&e.limits.length)html+='<h3>已知限制</h3><ul>'+e.limits.map(x=>`<li>${h(x)}</li>`).join('')+'</ul>';
+ const adjustments=(e.adjustments||[]).filter(a=>(a.history||[]).length>1);
+ if(adjustments.length){
+  html+='<h3>特征调整过程</h3>';
+  for(const a of adjustments){
+   html+=`<h4>${h(a.feature)}</h4>`+table(['版本','来源','时间','IV','缺失率','箱数','规则','原因'],a.history.map(v=>[
+    'v'+v.number+(v.version_id===a.active_version_id?' · 当前':''),
+    v.kind==='adjust'?'手工调整':v.kind==='global'?'全量重分析':'初始',
+    v.created_at?new Date(v.created_at*1000).toLocaleString():'—',fmt(v.iv),pct(v.missing_rate),fmt(v.bin_count),
+    h(JSON.stringify(v.rules||{})),h(v.reason||'—')]));
+  }
+ }
+ if(screening){
+  html+='<h3>特征筛选过程</h3><p>请求方法：'+h(screening.requested||screening.method||'—')+'；实现：'+h(screening.implementation||screening.contract||'—')+'；停止原因：'+h(screening.result?.stop_reason||screening.stop_reason||'—')+'</p>';
+  html+=table(['步骤','状态','实现','分区','输入→输出','参数','剔除 / 说明'],(screening.steps||[]).map(s=>{
+   const impl=typeof s.implementation==='string'?s.implementation:(s.implementation?.name||'—');
+   const reasons=(s.reasons||[]).map(r=>`${r.feature||''}${r.code?'：'+r.code:''}${r.detail?'（'+r.detail+'）':''}`).join('；')||s.reason||'—';
+   return [h(s.title||s.id),h(s.status||'—'),h(impl),h(s.partition||'—'),fmt(s.input?.count??'—')+' → '+fmt(s.output?.count??'—'),h(JSON.stringify(s.params||{})),h(reasons)];
+  }));
+ }
+ if(training.trials&&training.trials.length)html+='<h3>模型训练迭代与候选</h3>'+table(['试验','状态','AUC','KS','AP','Brier','参数','胜出'],
+  training.trials.map(t=>[t.number===training.winner?'✓ '+t.number:t.number,h(t.status||'ok'),fmt(t.metrics?.auc),fmt(t.metrics?.ks),fmt(t.metrics?.ap),fmt(t.metrics?.brier),h(JSON.stringify(t.params||{})),t.number===training.winner?'是':'—']));
+ const labels=[['train','训练段'],['validation','开发验证段'],['test','测试段']];
+ for(const [key,label] of labels){
+  const result=(e.validation||{})[key];
+  if(result&&result.ks&&result.ks.rows&&result.ks.rows.length)html+=`<h3>${label} KS 明细</h3><p class="muted">分组 ${h(result.ks.group_count)} 组（请求 ${h(result.ks.requested_groups)} 组）；分组 KS ${h(fmt(result.ks.ks))}，全量阈值 KS ${h(fmt(result.ks.exact_ks))}。</p>`+ksTable(result.ks.rows);
+ }
+ if(e.shap?.available){
+  html+='<h3>SHAP 解释摘要</h3>'+table(['方法','范围','样本 / 母体','事件数','输出尺度','基准值','加和最大误差'],[
+   [h(e.shap.method||'—'),h(e.shap.part||'—'),fmt(e.shap.n)+' / '+fmt(e.shap.population),fmt(e.shap.events),h(e.shap.scale||'—'),fmt(e.shap.base_value),fmt(e.shap.max_error)]]);
+  html+=table(['变量','平均绝对贡献','带方向均值'],(e.shap.importance||[]).map(a=>[h(a.feature),fmt(a.value),fmt(a.mean)]));
+ }else html+='<h3>SHAP 解释摘要</h3>'+table(['状态','说明'],[['未提供','没有通过加和校验的可用解释结果。']]);
+ return html;
+}
 function draw(s){
  const t=s.training,x=s.shap,r=s.test||t.validation;
  const scopes=[['训练',t.train],['开发验证',t.validation]];
@@ -38,7 +84,7 @@ function draw(s){
   }
   if(i===5&&x)html+='<h3>SHAP 汇总 · '+(x.part==='test'?'测试段':'开发验证段')+'</h3>'+table(['变量','平均绝对贡献','带方向均值'],x.importance.map(a=>[a.feature,fmt(a.value),fmt(a.mean)]));
   return html;
- }).join('');
+ }).join('')+evidenceHtml(s.content.evidence);
  $('mark').innerHTML=Array(24).fill(`<span>Risk OS · ${h(id.slice(0,8))} · V${s.revision}</span>`).join('');
 }
 let timer;

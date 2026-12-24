@@ -291,14 +291,19 @@ def report(state):
     algorithm = _ALGOS.get(str(training.get("algo","")).lower(), "待核验")
     trials = training.get("trials") or []
     selection_method = training.get("selection_method") or "none"
-    selection_label = {"none":"未自动筛选","stepwise":"前向 Stepwise（训练段信号代理）",
-                       "lasso":"L1 代理筛选（训练段信号排序）",
-                       "boruta":"Boruta 代理筛选（训练段 shadow 阈值代理）"}.get(selection_method, selection_method)
+    screening = training.get("screening") or {}
+    selection_label = {"none":"未自动筛选","stepwise":"真实前向 Stepwise（训练段）",
+                       "lasso":"真实 L1 逻辑回归 + Stepwise",
+                       "shap_backward":"原生 SHAP / 路径贡献引导的后向剔除"}.get(selection_method, selection_method)
     text = (f"候选算法为{algorithm}，记录 {len(trials)} 次试验。特征筛选：{selection_label}，"
             f"候选 {len(training.get('candidate_features') or selected)} 项，最终 {len(selected)} 项。"
             "检查试验失败、搜索预算、版本及候选选择是否只使用开发数据。\n")
-    if training.get("screening_trace"):
-        text += "筛选轨迹已固化在本次训练证据中；代理策略不等同于第三方 Lasso/Boruta 包的完整实现，正式上线前需按机构标准复核。\n"
+    if screening:
+        text += (f"本次筛选证据记录 {len(screening.get('steps') or [])} 个步骤，"
+                 f"停止原因：{screening.get('result',{}).get('stop_reason') or '正常完成'}。"
+                 "逐步输入输出、参数、剔除理由与真实/不可用状态见报告附录；未执行或依赖不可用的步骤不作为证据。\n")
+    elif training.get("screening_trace"):
+        text += "存在旧格式筛选轨迹；该轨迹不代表完整第三方算法实现，正式上线前需按机构标准复核。\n"
     text += _metric_text("训练段", train) + "\n" + _metric_text("开发验证段", valid)
     ta = (train.get("metrics") or {}).get("auc")
     va = (valid.get("metrics") or {}).get("auc")
@@ -325,6 +330,13 @@ def report(state):
         text += f"可展示 {len(rows)} 个月度切片，不插补缺月。"
     else:
         text += "无可披露的月度效果，跨期稳定性待补证。"
+    ks=package.get("ks") or {}
+    if ks.get("ks") is not None:
+        text+=(f"\nKS 证据按预测概率由高到低累计，同分不拆并合并低支持相邻段；"
+               f"实际 {ks.get('group_count')} 组，分组 KS {_fmt(ks.get('ks'))}，"
+               f"全量阈值 KS {_fmt(ks.get('exact_ks'))}。页面、接口与本报告共用同一份 KS 明细。")
+    else:
+        text+="\n当前没有达到支持条件的 KS 分组证据。"
     section("05　验证、校准与稳定性", text)
 
     strategy = package.get("threshold") or {}

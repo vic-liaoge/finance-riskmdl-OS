@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 from datetime import date,timedelta
 
-from . import dataset, features, models, evaluation, insights
+from . import dataset, features, models, evaluation, insights, reporting
 from .config import defaults
 from .store import Workspace, Problem, token, digest, encode, read_obj, write_obj
 
@@ -300,7 +300,11 @@ class Engine(Workspace):
                     r=s["report"]
                     snapshot={k:v for k,v in s.items() if k not in ("dataset","report")}
                     evidence=dict(s,holdout=dict(c.execute("SELECT exposed FROM seals WHERE fingerprint=?",(fp,)).fetchone()))
-                    snapshot.update(revision=s["revision"]+1,content=insights.report(evidence),expiry=r["expiry"])
+                    revision=s["revision"]+1
+                    content=insights.report(evidence)
+                    content["evidence"]=reporting.build_evidence(evidence,report_id=r["id"],
+                        revision=revision,expires=r["expiry"])
+                    snapshot.update(revision=revision,content=content,expiry=r["expiry"])
                     c.execute("INSERT INTO reports VALUES(?,?,?,0,?)",(r["id"],pid,r["expiry"],encode(snapshot)))
                 self.put(c,s,fp)
                 self.audit(c,pid,action,jid)

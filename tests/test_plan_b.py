@@ -109,6 +109,37 @@ class FeatureRuleVersions(unittest.TestCase):
         target = next(f for f in changed["features"] if f["name"] == "ratio")
         self.assertEqual(target["adjustment_count"], limit)
 
+    def test_report_snapshot_contains_structured_evidence_and_stays_immutable(self):
+        state = self.prepared()
+        pid = state["id"]
+        first = state["active_rule_versions"]["ratio"]
+        state = self.run_stage(pid, "adjust_feature", feature="ratio", parent_version=first,
+                               rule={"cuts": [10, 50, 75], "upper": 90}, reason="复核分箱")
+        self.run_stage(pid, "train", selected=["ratio", "count_num"], algo="lr", method="fixed",
+                       budget=1, space={}, objective="ap", rule_set_id=state["current_rule_set"])
+        reported = self.run_stage(pid, "report", days=7)
+        report_id = reported["report"]["id"]
+        saved = self.engine.report(report_id)
+        evidence = saved["content"]["evidence"]
+        self.assertEqual(len(saved["content"]["sections"]), 7)
+        self.assertEqual(evidence["schema_version"], 1)
+        self.assertEqual(evidence["report"]["id"], report_id)
+        self.assertEqual(evidence["lineage"]["rule_set"]["id"], reported["current_rule_set"])
+        self.assertEqual(evidence["training"]["trials"][0]["number"], 1)
+        self.assertTrue(evidence["validation"]["train"]["ks"]["rows"])
+        adjusted = next(a for a in evidence["adjustments"] if a["feature"] == "ratio")
+        self.assertEqual(adjusted["adjustments"], 1)
+        self.assertEqual(len(adjusted["history"]), 2)
+        self.assertEqual(adjusted["history"][-1]["reason"], "复核分箱")
+        self.assertIn("iv", adjusted["history"][-1]["delta"])
+        self.assertTrue(evidence["limits"])
+        before = json.dumps(saved, sort_keys=True, ensure_ascii=False)
+        self.run_stage(pid, "adjust_feature", feature="ratio",
+                       parent_version=reported["active_rule_versions"]["ratio"],
+                       rule={"cuts": [15, 45, 78], "upper": 88})
+        after = json.dumps(self.engine.report(report_id), sort_keys=True, ensure_ascii=False)
+        self.assertEqual(before, after)
+
     def test_training_uses_an_explicit_historical_rule_version(self):
         state = self.prepared()
         pid = state["id"]

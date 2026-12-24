@@ -36,7 +36,9 @@ def web_view(state,review=False):
         if result:
             result.pop("reference",None)
     if review:
-        for key in ("business","strict","synthetic","config","summary","rules","locked"):
+        for key in ("business","strict","synthetic","config","summary","rules","locked",
+                    "feature_versions","active_rule_versions","rule_sets","current_rule_set",
+                    "features_order"):
             state.pop(key,None)
         training.pop("trials",None)
         state["features"]=[{k:f.get(k) for k in ("name","iv","missing_rate","method","recommendation")}
