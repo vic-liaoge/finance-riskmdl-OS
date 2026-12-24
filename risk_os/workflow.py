@@ -63,6 +63,14 @@ def candidate(s):
                    s["selected"],t["params"],t["threshold"],t["algo"],t["train"]["reference"]])
 
 
+def _pearson(a,b):
+    n=len(a); ma=sum(a)/n; mb=sum(b)/n
+    va=sum((v-ma)**2 for v in a); vb=sum((v-mb)**2 for v in b)
+    if not va or not vb:
+        return 0.0
+    return max(-1.0,min(1.0,sum((x-ma)*(y-mb) for x,y in zip(a,b))/math.sqrt(va*vb)))
+
+
 def _version_content(name,parent_id,rule,spec,row,train_digest):
     return digest([name,parent_id,rule,spec,row,train_digest])
 
@@ -507,16 +515,6 @@ class Engine(Workspace):
             raise Problem("请选择至少一个不重复的特征。")
         if set(selected)-{r["name"] for r in s["features"] if r["usable"]}:
             raise Problem("角色列及未登记列不可入模。")
-        selected_set=set(selected)
-        related=[]
-        for f in s["features"]:
-            if f["name"] not in selected_set: continue
-            for pair in f.get("related",[]):
-                if pair.get("name") in selected_set and abs(float(pair.get("rho",0)))>=.7:
-                    related.append(tuple(sorted((f["name"],pair["name"]))))
-        if related and not args.get("correlation_override"):
-            pairs=sorted(set(related))[:8]
-            raise Problem("入模特征相关性过高，请至少移除一项或明确确认例外："+"、".join("/".join(p) for p in pairs))
         algo=args["algo"]
         catalog=models.catalog()
         if algo not in catalog or not catalog[algo]["available"]:
@@ -542,6 +540,15 @@ class Engine(Workspace):
         progress(.01,"应用训练段冻结管线")
         candidate_features=list(selected)
         X,y,months=features.transform(part,"train",pipe,candidate_features)
+        related=[]
+        for i,a in enumerate(candidate_features):
+            for b in candidate_features[i+1:]:
+                rho=_pearson(X[a],X[b])
+                if abs(rho)>=.7:
+                    related.append(tuple(sorted((a,b))))
+        if related and not args.get("correlation_override"):
+            pairs=sorted(set(related))[:8]
+            raise Problem("入模特征 WOE 相关性过高，请至少移除一项或明确确认例外："+"、".join("/".join(p) for p in pairs))
         V,z,vm=features.transform(part,"validation",pipe,candidate_features)
         selection_method=args.get("selection_method","none") or "none"
         max_features=args.get("max_features",len(candidate_features))
