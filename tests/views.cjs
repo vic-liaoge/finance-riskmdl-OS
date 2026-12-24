@@ -68,11 +68,19 @@ for(const tab of ['roc','pr','ks']){
  $('curve').value=tab;$('curve').handlers.change({});
  assert.ok($('evidence').innerHTML.includes("校准"));
 }
+$('curve').value='ks';$('curve').handlers.change({});
+assert.ok($('evidence').innerHTML.includes('KS 明细'));
+assert.ok($('evidence').innerHTML.includes('累计坏占比'));
+assert.equal(niceCeil(0.37),0.5);
+const dynamicKs=curve({ks:{curve:[{share:0,ks:0},{share:1,ks:.37}],ks:.37,exact_ks:.37}},'ks');
+assert.ok(dynamicKs.includes('纵轴最大值自动取 0.5'));
+assert.equal(niceCeil(0.071),0.1);
 assert.equal(h('<script>'),"&lt;script&gt;");
 `,ui);
 const review=fixture(read("review.html"));
 vm.createContext(review);
 vm.runInContext(read("report.js")+"\ndraw(packet.report)",review);
 assert.ok(review.elements.report.innerHTML.includes('评审草稿'));
-assert.ok(review.elements.report.innerHTML.includes('风险分段'));
+assert.ok(review.elements.report.innerHTML.includes('KS 明细'));
+assert.ok(review.elements.report.innerHTML.includes('累计坏占比'));
 console.log("UI contract OK");

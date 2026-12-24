@@ -7,9 +7,11 @@ import tempfile
 import unittest
 from uuid import uuid4
 
+from risk_os import evaluation as ev
 from risk_os.config import defaults
 from risk_os.store import Problem, read_obj
 from risk_os.workflow import Engine
+from tests.test_evaluation import synthetic
 from tests.test_workflow import SPLIT, sample
 
 
@@ -131,6 +133,49 @@ class FeatureRuleVersions(unittest.TestCase):
         saved = self.engine.report(report_id)
         self.assertEqual(saved["training"]["rule_set"]["feature_versions"]["ratio"], first)
         self.assertEqual(saved["id"], changed["id"])
+
+
+class KsEvidence(unittest.TestCase):
+    def test_grouped_ks_table_uses_one_evidence_object(self):
+        y, p, months, groups = synthetic()
+        result = ev.evaluate(y, p, months=months, groups=groups)
+        evidence = result["ks"]
+        self.assertEqual(evidence["rows"], result["ks_table"])
+        self.assertEqual(len(evidence["rows"]), len(result["bands"]))
+        self.assertEqual(evidence["rows"][0]["events"], 80)
+        self.assertEqual(evidence["rows"][0]["goods"], 20)
+        self.assertAlmostEqual(evidence["rows"][0]["event_rate"], .8)
+        self.assertAlmostEqual(evidence["rows"][0]["ks"], .3)
+        self.assertAlmostEqual(evidence["rows"][1]["ks"], .4)
+        self.assertAlmostEqual(evidence["rows"][-1]["ks"], 0.0)
+        self.assertAlmostEqual(evidence["ks"], .4)
+        self.assertAlmostEqual(evidence["exact_ks"], .4)
+        self.assertAlmostEqual(evidence["curve"][-1]["share"], 1.0)
+        self.assertEqual(evidence["direction"], "predicted_probability_descending_high_risk_first")
+        self.assertEqual(evidence["grouping"], "equal_frequency_rank")
+        self.assertEqual(evidence["requested_groups"], 10)
+        self.assertEqual(evidence["group_count"], len(evidence["rows"]))
+        for row in evidence["rows"]:
+            self.assertIn("lower", row)
+            self.assertIn("upper", row)
+            self.assertAlmostEqual(row["share"], row["n"] / 400)
+            self.assertAlmostEqual(row["cum_event_share"], row["cum_events"] / 200)
+            self.assertAlmostEqual(row["cum_good_share"], row["cum_goods"] / 200)
+            self.assertAlmostEqual(row["ks"], row["cum_event_share"] - row["cum_good_share"])
+            self.assertAlmostEqual(row["cumulative_lift"], row["cum_event_share"] / row["share"])
+            self.assertAlmostEqual(row["cum_capture_rate"], row["cum_event_share"])
+        json.dumps(result, allow_nan=False)
+
+    def test_manual_probability_groups_keep_direction_and_ties(self):
+        y = [1, 0] * 100
+        p = [1 - i / 200 for i in range(200)]
+        result = ev.evaluate(y, p, groups=list(range(200)), band_count=10, band_cuts=[.75, .5, .25])
+        self.assertEqual(result["ks"]["grouping"], "probability_cut")
+        self.assertEqual(result["ks"]["direction"], "predicted_probability_descending_high_risk_first")
+        self.assertEqual(sum(r["n"] for r in result["ks"]["rows"]), len(y))
+        self.assertGreater(len(result["ks"]["rows"]), 1)
+        self.assertEqual(result["ks"]["group_count"], len(result["ks"]["rows"]))
+        self.assertEqual(result["ks_table"], result["ks"]["rows"])
 
 
 if __name__ == "__main__":

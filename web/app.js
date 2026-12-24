@@ -296,7 +296,10 @@ function numbers(value){
  return data;
 }
 function editFeature(f){
- const num=f.kind==='numeric', r=state.rules[f.name]||{}, versions=f.versions||[];
+ const num=f.kind==='numeric', r=state.rules[f.name]||{};
+ const versions=((state.feature_versions&&state.feature_versions[f.name])||f.versions||[]).map(v=>({
+  ...v,active:v.id===f.version_id,number:v.number,iv:v.analysis?.iv??v.iv
+ }));
  const limit=init.defaults.feature_adjustment_limit||5;
  const detail=num?table(['统计量','值','统计量','值'],[['均值',fmt(f.mean),'标准差',fmt(f.std)],['最小',fmt(f.min),'最大',fmt(f.max)],['P1',fmt(f.p01),'P99',fmt(f.p99)],['P5',fmt(f.p05),'P95',fmt(f.p95)],['P25',fmt(f.p25),'P75',fmt(f.p75)],['中位数',fmt(f.median),'CV',fmt(f.cv)]]):'';
  const bins=table(['区间 / 类别','记录','事件','事件率','WOE','IV'],f.bins.map(b=>[h(b.label),fmt(b.n),fmt(b.events),pct(b.rate),fmt(b.woe),fmt(b.iv)]));
@@ -391,9 +394,27 @@ function trialTable(t){
 }
 function metricsView(result){
  const m=result.metrics;
- return stats([['ROC AUC',fmt(m.auc)],['KS',fmt(m.ks)],['AP',fmt(m.ap,6)],['Brier',fmt(m.brier,6)]]);
+ return stats([['ROC AUC',fmt(m.auc)],['KS（全量阈值）',fmt(m.ks)],['AP',fmt(m.ap,6)],['Brier',fmt(m.brier,6)]]);
 }
 function curve(result,type){
+ if(type==='ks'){
+  const k=result.ks;
+  if(!k||!k.curve?.length)return info('样本支持不足，暂不展示分组 KS 曲线。','alert');
+  const maxRaw=Math.max(0,...k.curve.map(p=>Number.isFinite(p.ks)?p.ks:0));
+  const minRaw=Math.min(0,...k.curve.map(p=>Number.isFinite(p.ks)?p.ks:0));
+  const hi=niceCeil(maxRaw>0?maxRaw:.05),lo=minRaw<0?-niceCeil(-minRaw):0;
+  const X=x=>37+346*x,Y=y=>190-168*(y-lo)/(hi-lo);
+  const ticks=[0,1,2,3,4].map(i=>lo+(hi-lo)*i/4);
+  const grid=ticks.map(y=>`<line x1="37" x2="383" y1="${Y(y)}" y2="${Y(y)}" stroke="#dce6e9"/><text x="4" y="${Y(y)+4}" font-size="11" fill="#526776">${h(fmt(y,3))}</text>`).join('')+
+   [0,.25,.5,.75,1].map(x=>`<text x="${X(x)}" y="207" text-anchor="middle" font-size="11" fill="#526776">${x}</text>`).join('');
+  const pts=k.curve.map(p=>`${X(p.share)},${Y(p.ks)}`).join(' ');
+  const label='累计样本占比 / 累计坏好差（KS）';
+  return `<svg viewBox="0 0 400 226" role="img" aria-label="${label}" class="chart">${grid}
+   ${lo<0?`<line x1="37" x2="383" y1="${Y(0)}" y2="${Y(0)}" stroke="#8e9eab" stroke-dasharray="3 3"/>`:''}
+   <polyline fill="none" stroke="#b56b0c" stroke-width="2.5" points="${pts}"/>
+   ${k.curve.map(p=>`<circle r="3" cx="${X(p.share)}" cy="${Y(p.ks)}" fill="#d88718"><title>累计占比 ${fmt(p.share)} / KS ${fmt(p.ks)}</title></circle>`).join('')}</svg>
+   <small>横轴为累计样本占比，纵轴为累计坏样本占比减累计好样本占比。纵轴最大值自动取 ${h(fmt(hi,3))}；分组 KS ${h(fmt(k.ks,3))}，全量阈值 KS ${h(fmt(k.exact_ks,3))}。方向：预测概率由高到低，同分不拆，低支持相邻段合并。</small>`;
+ }
  if(!result.curve.length)return info('样本支持不足，暂不展示分段曲线。','alert');
  const points=result.curve.map(p=>type==='roc'?[p.fpr,p.tpr]:type==='pr'?[p.tpr,p.precision]:[p.share,Math.abs(p.tpr-p.fpr)]);
  const label=type==='roc'?'假阳性率 / 真阳性率':type==='pr'?'召回率 / 精确率':'累计占比 / KS 差值';
@@ -403,6 +424,11 @@ function curve(result,type){
  <polyline fill="none" stroke="#057956" stroke-width="2.5" points="${points.map(([x,y])=>(37+346*x)+','+(190-168*y)).join(' ')}"/>
  ${points.map(([x,y])=>`<circle r="3" cx="${37+346*x}" cy="${190-168*y}" fill="#087957"><title>${fmt(x)} / ${fmt(y)}</title></circle>`).join('')}</svg>
  <small>横轴与纵轴为${label}。图形采用合并后的分段点，顶部数值按全量计算。</small>`;
+}
+function ksTable(rows){
+ return table(['段','预测概率区间','记录数','坏样本','好样本','样本占比','事件率','累计坏样本','累计坏占比','累计好样本','累计好占比','KS','Lift','累计Lift','累计捕获率'],
+  rows.map(r=>[r.band,`${fmt(r.lower,4)}–${fmt(r.upper,4)}`,fmt(r.n),fmt(r.events),fmt(r.goods),pct(r.share),pct(r.event_rate),
+   fmt(r.cum_events),pct(r.cum_event_share),fmt(r.cum_goods),pct(r.cum_good_share),fmt(r.ks),fmt(r.lift),fmt(r.cumulative_lift),pct(r.cum_capture_rate)]));
 }
 
 function validationPage(){
@@ -425,10 +451,13 @@ function validationPage(){
  `<div class="actions">${!state.locked?btn('锁定候选','lock',''):!state.test?btn('解封并评估测试集','evaluate',''):''}${btn('重新训练','retrain','')}${btn('整理评审报告','toReport')}</div>`);
  function draw(){
   const scope=$('scope').value,r=scope==='test'?state.test:t[scope],m=r.metrics;
+  const segmented=r.ks&&r.ks.rows&&r.ks.rows.length?
+   '<h3>KS 明细 · 高风险到低风险</h3>'+info(`分组口径：${r.ks.grouping==='probability_cut'?'概率切点':'按风险从高到低的等频排名分箱'}；请求 ${r.ks.requested_groups} 组，实际 ${r.ks.group_count} 组。分组 KS ${fmt(r.ks.ks)}，全量阈值 KS ${fmt(r.ks.exact_ks)}。方向：预测概率以降序进入累计；同分不拆，低支持相邻段合并。`,'callout')+ksTable(r.ks.rows):
+   '<h3>风险分段 · 从高到低</h3>'+table(['段','记录','事件','事件率','预测均值','Lift','捕获率'],r.bands.map(b=>[b.band,fmt(b.n),fmt(b.events),pct(b.rate),pct(b.mean_prob),fmt(b.lift),pct(b.recall)]));
   $('evidence').innerHTML=metricsView(r)+`<div class="cols"><div>${curve(r,$('curve').value)}</div><div>${table(['证据','结果'],[
    ['有效记录',fmt(m.n)],['事件率',pct(m.rate)],['平均预测概率',pct(m.mean_prob)],['得分 PSI',fmt(r.psi)],['前 10% Lift',fmt(m.lift10)],['前 10% 捕获率',pct(m.recall10)],['校准斜率',fmt(r.calibration.slope)],['校准截距',fmt(r.calibration.intercept)]])}</div></div>`+
    info('风险阈值 '+fmt(t.threshold)+'　覆盖 '+pct(r.threshold.share)+'　事件率 '+pct(r.threshold.precision)+'　捕获率 '+pct(r.threshold.recall),'callout')+
-   tips(r.warnings)+'<h3>风险分段 · 从高到低</h3>'+table(['段','记录','事件','事件率','预测均值','Lift','捕获率'],r.bands.map(b=>[b.band,fmt(b.n),fmt(b.events),pct(b.rate),pct(b.mean_prob),fmt(b.lift),pct(b.recall)]))+
+   tips(r.warnings)+segmented+
    (r.monthly.length?'<h3>月度表现</h3>'+table(['月份','记录','事件率','AUC','KS','AP','PSI'],r.monthly.map(m=>[h(m.month),fmt(m.n),pct(m.rate),fmt(m.auc),fmt(m.ks),fmt(m.ap),fmt(m.psi)])):'<p class="muted">没有可用的分月数据。</p>');
  }
  function hint(){

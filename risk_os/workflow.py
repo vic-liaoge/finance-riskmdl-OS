@@ -94,11 +94,11 @@ def _feature_view(s,name):
         adjustment_count=adjustments,
         adjusted=version["kind"]=="adjust" or bool(version["rules"]),
         history=[dict(id=v["number"],version_id=v["id"],rules=deepcopy(v["rules"]),
-                      feature={"iv":v["analysis"].get("iv")},created_at=v["created_at"],
+                      feature={"iv":v["analysis"].get("iv")},
                       reason=v["reason"],kind=v["kind"])
                  for v in versions if v["id"]!=active],
         versions=[dict(id=v["id"],number=v["number"],kind=v["kind"],
-                       created_at=v["created_at"],reason=v["reason"],rules=deepcopy(v["rules"]),
+                       reason=v["reason"],rules=deepcopy(v["rules"]),
                        iv=v["analysis"].get("iv"),missing_rate=v["analysis"].get("missing_rate"),
                        digest=v["digest"],active=v["id"]==active) for v in versions],
     )

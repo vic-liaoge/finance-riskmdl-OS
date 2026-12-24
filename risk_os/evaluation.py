@@ -195,11 +195,67 @@ def _band_rows(y, prob, ordered, groups, buckets=10, cuts=None):
         cumulative += events
         rows.append(dict(band=j, n=count, events=events, rate=events/count,
                          mean_prob=fsum(prob[i] for i in ids)/count,
+                         min_prob=min(prob[i] for i in ids), max_prob=max(prob[i] for i in ids),
                          share=count/n, lift=(events/count)/(b/n), recall=events/b,
-                         cumulative_recall=cumulative/b))
+                         cumulative_recall=cumulative/b, cum_n=hi, cum_events=cumulative,
+                         cum_goods=hi-cumulative))
         curve.append(dict(fpr=(hi-cumulative)/(n-b), tpr=cumulative/b,
                           precision=cumulative/hi, share=hi/n))
     return rows, curve
+
+
+def _axis_max(value):
+    if value is None or value <= 0 or not isfinite(value):
+        return .05
+    power=10**int(log(value,10)//1)
+    scaled=value/power
+    nice=1 if scaled<=1 else 2 if scaled<=2 else 2.5 if scaled<=2.5 else 5 if scaled<=5 else 10
+    return nice*power
+
+
+def _ks_evidence(rows, exact_ks, requested_groups, grouping):
+    """One grouped KS contract for the page, report and API.
+
+    Groups are ordered from highest predicted risk to lowest. Cumulative bad and
+    good shares, counts, KS, Lift and capture therefore all share the same
+    denominator and direction. This is the grouping/metric logic of the input
+    r_eva.KS_score adapted to the local support and tie rules.
+    """
+    if not rows:
+        return dict(rows=[], curve=[], ks=None, peak_band=None, exact_ks=exact_ks,
+                    grouping=grouping, requested_groups=requested_groups, group_count=0,
+                    direction="predicted_probability_descending_high_risk_first",
+                    tie_policy="相同概率不拆段；低支持相邻段合并", axis_max=.05,
+                    denominators=None)
+    n=sum(r["n"] for r in rows); events=sum(r["events"] for r in rows); goods=n-events
+    output=[]; curve=[dict(share=0.0, ks=0.0, cum_event_share=0.0, cum_good_share=0.0)]
+    cum_n=cum_events=cum_goods=0; peak=0.0; peak_band=None; peak_signed=0.0
+    for row in rows:
+        cum_n+=row["n"]; cum_events+=row["events"]; cum_goods+=row["n"]-row["events"]
+        bad_share=cum_events/events if events else None
+        good_share=cum_goods/goods if goods else None
+        signed=(bad_share-good_share) if bad_share is not None and good_share is not None else None
+        out=dict(row)
+        out.update(goods=row["n"]-row["events"], event_share=bad_share, good_share=good_share,
+                   ks=signed, ks_abs=abs(signed) if signed is not None else None,
+                   lower=row["min_prob"], upper=row["max_prob"], event_rate=row["rate"],
+                   cum_events=cum_events, cum_goods=cum_goods, cum_n=cum_n,
+                   cum_event_share=bad_share, cum_good_share=good_share,
+                   cum_capture_rate=bad_share,
+                   cumulative_lift=(bad_share/row["share"]) if bad_share is not None and row["share"] else None)
+        output.append(out)
+        share=cum_n/n
+        curve.append(dict(share=share, ks=signed, cum_event_share=bad_share,
+                          cum_good_share=good_share))
+        if signed is not None and abs(signed)>peak:
+            peak=abs(signed); peak_band=row["band"]; peak_signed=signed
+    return dict(rows=output, curve=curve, ks=peak if peak_band is not None else None,
+                ks_signed=peak_signed if peak_band is not None else None, peak_band=peak_band,
+                exact_ks=exact_ks, grouping=grouping, requested_groups=requested_groups,
+                group_count=len(output),
+                direction="predicted_probability_descending_high_risk_first",
+                tie_policy="相同概率不拆段；低支持相邻段合并", axis_max=_axis_max(peak),
+                denominators=dict(n=n, events=events, goods=goods))
 
 
 def _threshold(y, prob, threshold, groups):
@@ -361,17 +417,11 @@ def evaluate(y, prob, months=None, reference=None, threshold=.5, groups=None, ba
                         recall=None, lift=None)
         warnings.append("阈值任一侧支持不足，已隐藏阈值分组统计。")
     stability = psi(ref["counts"], _counts(prob, ref["cuts"])) if sufficient else None
-    ks_table=[]
-    cumulative_good=cumulative_bad=0
-    for row in bands:
-        cumulative_bad += row["events"]
-        cumulative_good += row["n"]-row["events"]
-        ks_table.append(dict(band=row["band"],n=row["n"],events=row["events"],goods=row["n"]-row["events"],
-                             event_share=cumulative_bad/sum(y) if sum(y) else None,
-                             good_share=cumulative_good/(len(y)-sum(y)) if len(y)!=sum(y) else None,
-                             ks=(cumulative_bad/sum(y)-cumulative_good/(len(y)-sum(y))) if sum(y) and len(y)!=sum(y) else None))
+    ks_evidence=_ks_evidence(bands,m["ks"],band_count,
+                             "probability_cut" if band_cuts else "equal_frequency_rank")
     return dict(metrics=m, reference=ref, psi=stability, threshold=strategy, curve=curve,
                 bands=bands, monthly=monthly, calibration=calibration, warnings=warnings,
-                ks_table=ks_table, band_count=band_count, band_cuts=band_cuts,
+                ks=ks_evidence, ks_table=ks_evidence["rows"], band_count=band_count,
+                band_cuts=band_cuts,
                 rate_interval=_event_interval(y, groups) if sufficient else None,
                 publishable=bool(groups is not None and sufficient))
