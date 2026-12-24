@@ -539,6 +539,8 @@ class Engine(Workspace):
             raise Problem("没有合法试验或预算不足。")
         progress(.01,"应用训练段冻结管线")
         candidate_features=list(selected)
+        selection_method=args.get("selection_method","none") or "none"
+        max_features=args.get("max_features",len(candidate_features))
         X,y,months=features.transform(part,"train",pipe,candidate_features)
         related=[]
         for i,a in enumerate(candidate_features):
@@ -546,12 +548,10 @@ class Engine(Workspace):
                 rho=_pearson(X[a],X[b])
                 if abs(rho)>=.7:
                     related.append(tuple(sorted((a,b))))
-        if related and not args.get("correlation_override"):
+        if related and not args.get("correlation_override") and selection_method=="none":
             pairs=sorted(set(related))[:8]
-            raise Problem("入模特征 WOE 相关性过高，请至少移除一项或明确确认例外："+"、".join("/".join(p) for p in pairs))
+            raise Problem("入模特征 WOE 相关性过高，请至少移除一项、启用去冗余筛选或明确确认例外："+"、".join("/".join(p) for p in pairs))
         V,z,vm=features.transform(part,"validation",pipe,candidate_features)
-        selection_method=args.get("selection_method","none") or "none"
-        max_features=args.get("max_features",len(candidate_features))
         by_name={f["name"]:f for f in s["features"]}
         selected_versions=(rule_set or {}).get("feature_versions",{})
         feature_info={name:dict(iv=by_name[name].get("iv"),
