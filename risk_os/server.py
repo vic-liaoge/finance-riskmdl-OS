@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import insights, models
+from . import insights, models, screening
 from .config import defaults
 from .workflow import Engine, demo
 from .store import Problem, digest, encode, token
@@ -96,7 +96,9 @@ class Application:
     def api(self,path,d):
         e=self.engine
         if path=="/api/init":
-            return dict(defaults=defaults(),catalog=models.catalog(),tpe=models.tpe_available(),
+            catalog=models.catalog()
+            return dict(defaults=defaults(),catalog=catalog,tpe=models.tpe_available(),
+                        screening={algo:screening.catalog(algo) for algo in catalog},
                         providers={k:v[2] for k,v in insights.PROVIDERS.items()},projects=e.projects())
         if path=="/api/demo":
             raw=demo()

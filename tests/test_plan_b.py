@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from uuid import uuid4
 
-from risk_os import evaluation as ev
+from risk_os import evaluation as ev, models
 from risk_os.config import defaults
 from risk_os.store import Problem, read_obj
 from risk_os.workflow import Engine
@@ -108,6 +108,41 @@ class FeatureRuleVersions(unittest.TestCase):
         changed = self.engine.state(pid)
         target = next(f for f in changed["features"] if f["name"] == "ratio")
         self.assertEqual(target["adjustment_count"], limit)
+
+    def test_real_tree_screening_runs_through_workflow_and_boruta_is_rejected(self):
+        state = self.prepared()
+        pid = state["id"]
+        params = {k: p["default"] for k, p in models.catalog()["tree"]["params"].items()}
+        trained = self.run_stage(
+            pid, "train", selected=["ratio", "count_num"], algo="tree", method="fixed",
+            params=params, budget=1, space={}, objective="ap", seed=42,
+            selection_method="shap_backward", max_features=1,
+            rule_set_id=state["current_rule_set"],
+        )
+        ev = trained["training"]["screening"]
+        self.assertEqual(ev["requested"], "shap_backward")
+        self.assertEqual(ev["implementation"], "native_shap_backward")
+        self.assertTrue(ev["input"]["validation_used"])
+        self.assertEqual(len(trained["selected"]), 1)
+        self.assertTrue(any(s["id"].startswith("shap_backward") for s in ev["steps"]))
+        before = self.engine.state(pid)
+        with self.assertRaises(ValueError):
+            self.run_stage(pid, "train", selected=["ratio", "count_num"], algo="lr", method="fixed",
+                           budget=1, space={}, objective="ap", selection_method="boruta")
+        self.assertEqual(self.engine.state(pid)["revision"], before["revision"])
+
+    def test_real_lasso_workflow_has_algorithm_evidence(self):
+        state = self.prepared()
+        trained = self.run_stage(
+            state["id"], "train", selected=["ratio", "count_num"], algo="lr", method="fixed",
+            budget=1, space={}, objective="ap", selection_method="lasso", max_features=1,
+            rule_set_id=state["current_rule_set"],
+        )
+        ev = trained["training"]["screening"]
+        self.assertEqual(ev["requested"], "lasso")
+        self.assertIn("l1_logistic_proximal_gradient", ev["implementation"])
+        self.assertTrue(any(s["implementation"] == "l1_logistic_proximal_gradient" for s in ev["steps"]))
+        self.assertTrue(trained["selected"])
 
     def test_report_snapshot_contains_structured_evidence_and_stays_immutable(self):
         state = self.prepared()

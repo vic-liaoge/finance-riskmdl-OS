@@ -344,9 +344,27 @@ function editFeature(f){
   conditional();on('method',conditional,'change');on('fill',conditional,'change');
  }
 }
+function screeningFor(algo,current){
+ const methods=Object.entries(init.screening?.[algo]||{});
+ const available=methods.filter(([,v])=>v.available);
+ const chosen=available.some(([id])=>id===current)?current:'none';
+ return {options:available.map(([id,v])=>[id,v.label]),chosen,
+  unavailable:methods.filter(([id,v])=>!v.available&&id!=='none').map(([id,v])=>v.label+'：'+v.reason)};
+}
+function screeningView(t){
+ const e=t.screening;
+ if(!e)return t.screening_trace?.length?'<h3>旧格式筛选轨迹（非完整算法证据）</h3>'+table(['步','特征','训练段信号','理由'],t.screening_trace.map(r=>[r.step,h(r.feature),fmt(r.score,6),h(r.reason)])):'';
+ return '<h3>特征筛选过程 · '+h(e.requested)+'</h3>'+info('实现：'+(e.implementation||'—')+'；输入变换：'+h(e.input?.transform||'—')+'；停止原因：'+h(e.result?.stop_reason||'—')+(e.input?.validation_used?'；开发验证分布/指标已用于筛选诊断，验证集不再独立。':''),'callout')+
+  table(['步骤','状态','实现','分区','输入→输出','参数','剔除 / 说明'],(e.steps||[]).map(s=>{
+   const impl=typeof s.implementation==='string'?s.implementation:(s.implementation?.name||'—');
+   const reasons=(s.reasons||[]).map(r=>`${r.feature||''}${r.code?'：'+r.code:''}${r.detail?'（'+r.detail+'）':''}`).join('；')||s.reason||'—';
+   return [h(s.title||s.id),h(s.status||'—'),h(impl),h(s.partition||'—'),fmt(s.input?.count??'—')+' → '+fmt(s.output?.count??'—'),h(JSON.stringify(s.params||{})),h(reasons)];
+  }));
+}
 function trainPage(){
  const last=state.training,variants=Object.entries(init.catalog).map(([id,c])=>[id,c.label+(c.available?'':' · 缺少依赖')]);
  const strategies=[['fixed','固定参数'],['grid','网格搜索'],['random','随机搜索'],['tpe',init.tpe?'Optuna TPE':'Optuna TPE · 未安装']];
+ const initialAlgo=last?.algo||init.defaults.algorithm,screen0=screeningFor(initialAlgo,last?.selection_method||'none');
  $('content').innerHTML=card('入模清单 · '+chosen.size+' 个变量',
  `<div class="model-entry-head"><b>训练前清单复核</b>${btn('修改特征','change','link')}</div><div class="controls">${[...chosen].map(n=>{const f=state.features.find(x=>x.name===n);return `<span class="tag ${f?.adjusted?'manual-adjusted':''}">${h(n)}${f?.version_number?' · 规则 v'+f.version_number:''}${f?.adjusted?' · 手动调整':''}</span>`}).join('')}</div>`+
  info('本次训练固定使用的规则版本集：'+(state.current_rule_set||'—')+'。训练请求会显式携带该版本集，报告可回指每个特征的规则版本。','callout')+
@@ -354,17 +372,20 @@ function trainPage(){
  info('对全部算法统一应用训练段 WOE 转换。自动筛选建议仅供参考。','callout'))+
  card('算法与参数',`<div class="form">${select('模型算法','algo',variants,last?.algo||init.defaults.algorithm)}${select('寻参方式','search',strategies,'fixed')}
  ${select('开发验证选优指标','objective',[['ap','AP · 平均精确率'],['ks','KS · 区分度'],['auc','ROC AUC']],last?.objective||init.defaults.objective)}
- ${select('特征筛选策略','screening',[['none','不自动筛选'],['stepwise','LR 前向 Stepwise（训练段）'],['lasso','L1 代理筛选（训练段）'],['boruta','Boruta 代理筛选（训练段）']],last?.selection_method||'none')}
+ ${select('特征筛选策略','screening',screen0.options,screen0.chosen)}
  ${field('筛选后最多变量','maxFeatures',last?.max_features??Math.min(20,chosen.size),'number','min="1"')}
  ${field('风险阈值（概率）','threshold',last?.threshold??init.defaults.threshold,'number','step="any"')}${field('最多试验（1–50）','budget',init.defaults.trial_budget,'number')}${field('随机种子','seed',init.defaults.seed,'number')}</div>
- <div id="algorithm"></div><div class="actions"><span id="estimate" class="muted"></span>${btn('预览并训练','fit')}</div>`)+
- (last?card('当前候选 · '+init.catalog[last.algo].label,trialTable(last)+
- (last.screening_trace?.length?'<h3>训练段特征筛选轨迹</h3>'+table(['步','特征','训练段信号','理由'],last.screening_trace.map(r=>[r.step,h(r.feature),fmt(r.score,6),h(r.reason)])):'')+
+ <div id="algorithm"></div><div id="screenNotes"></div><div class="actions"><span id="estimate" class="muted"></span>${btn('预览并训练','fit')}</div>`)+
+ (last?card('当前候选 · '+init.catalog[last.algo].label,trialTable(last)+screeningView(last)+
  `<div class="actions">${btn('查看验证','toVal')}</div>`):'');
  on('change',()=>navigate(1));on('toVal',()=>navigate(3));
  function renderParams(){
   const algo=$('algo').value,c=init.catalog[algo],fixed=$('search').value==='fixed';
   $('budget').disabled=fixed;
+  const sc=screeningFor(algo,$('screening').value);
+  $('screening').innerHTML=opts(sc.options,sc.chosen);
+  $('screenNotes').innerHTML=(sc.unavailable.length?info('该方法虽在目录中但对当前算法不可用：'+sc.unavailable.join('；')+'。系统不会用代理算法替代。','alert'):'')+
+   (sc.chosen==='shap_backward'?info('原生树 SHAP 后向剔除以训练段拟合/解释，在开发验证段评估候选子集；不会读取测试段，但验证集不再独立。','callout'):'');
   $('algorithm').innerHTML=(!c.available?info(c.reason,'alert'):'')+($('search').value==='tpe'&&!init.tpe?info('请安装增强依赖后启用 TPE。','alert'):'')+
   '<h3>初始值'+(fixed?'':'与离散搜索空间')+'</h3><div class="form">'+Object.entries(c.params).map(([k,p])=>{
    const val=last?.algo===algo?last.params[k]??p.default:p.default;

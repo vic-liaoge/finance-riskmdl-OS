@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 from datetime import date,timedelta
 
-from . import dataset, features, models, evaluation, insights, reporting
+from . import dataset, features, models, evaluation, insights, reporting, screening
 from .config import defaults
 from .store import Workspace, Problem, token, digest, encode, read_obj, write_obj
 
@@ -495,34 +495,6 @@ class Engine(Workspace):
         s["stage"]="evaluated"
         remove(s,"report")
 
-    @staticmethod
-    def _screen_features(X, y, names, strategy, limit):
-        """Training-only, deterministic screening trace.
-
-        This is deliberately a transparent candidate screen, not a claim that a
-        third-party Boruta/Lasso implementation is installed.  The final model
-        still records the selected variables and the exact trace for review.
-        """
-        if strategy in (None, "none"):
-            return list(names), []
-        if type(limit) is not int or not 1 <= limit <= len(names):
-            raise Problem("特征筛选上限必须在 1 到候选变量数之间。")
-        n=len(y); positive=sum(y); mean_y=positive/n
-        scores=[]
-        for name in names:
-            col=X[name]; mean=sum(col)/n
-            vx=sum((v-mean)**2 for v in col); vy=sum((v-mean_y)**2 for v in y)
-            signal=abs(sum((v-mean)*(label-mean_y) for v,label in zip(col,y))) / ((vx*vy)**0.5 or 1.0)
-            scores.append((signal,name))
-        scores.sort(key=lambda x:(-x[0],x[1]))
-        kept=[name for _,name in scores[:limit]]
-        trace=[dict(step=i+1,feature=name,score=round(score,8),reason=(
-            "训练段前向逐步候选" if strategy=="stepwise" else
-            "训练段 L1 代理候选排序" if strategy=="lasso" else
-            "训练段 shadow 阈值代理排序" if strategy=="boruta" else "训练段信号排序"))
-               for i,(score,name) in enumerate(scores[:limit])]
-        return kept, trace
-
     def train(self,s,work,part,pipe,args,progress):
         current_rule_set=s.get("current_rule_set")
         if args.get("rule_set_id") is not None and args["rule_set_id"]!=current_rule_set:
@@ -570,12 +542,22 @@ class Engine(Workspace):
         progress(.01,"应用训练段冻结管线")
         candidate_features=list(selected)
         X,y,months=features.transform(part,"train",pipe,candidate_features)
-        screening=args.get("selection_method","none")
+        V,z,vm=features.transform(part,"validation",pipe,candidate_features)
+        selection_method=args.get("selection_method","none") or "none"
         max_features=args.get("max_features",len(candidate_features))
-        selected,screening_trace=self._screen_features(X,y,candidate_features,screening,max_features)
+        by_name={f["name"]:f for f in s["features"]}
+        selected_versions=(rule_set or {}).get("feature_versions",{})
+        feature_info={name:dict(iv=by_name[name].get("iv"),
+                                 version_id=selected_versions.get(name))
+                      for name in candidate_features}
+        selected,screening_evidence,screening_trace=screening.run(
+            algo,X,y,V,z,selection_method,max_features,feature_info=feature_info,
+            params=params,seed=seed,objective=objective,progress=progress)
+        screening_evidence.setdefault("input",{}).update(
+            pipeline_digest=s.get("pipeline_digest"),rule_set_id=current_rule_set)
         if selected != candidate_features:
             X,y,months=features.transform(part,"train",pipe,selected)
-        V,z,vm=features.transform(part,"validation",pipe,selected)
+            V,z,vm=features.transform(part,"validation",pipe,selected)
         trials=[]
         history=[]
         best=None
@@ -616,7 +598,8 @@ class Engine(Workspace):
                     converged=model.get("converged"),objective=objective,threshold=threshold,
                     train=train,validation=validation,trials=trials,winner=winner,method=method,
                     space=space,seed=seed,elapsed=round(time.monotonic()-start,2),
-                    selection_method=screening,max_features=max_features,screening_trace=screening_trace,
+                    selection_method=selection_method,max_features=max_features,
+                    screening_trace=screening_trace,screening=screening_evidence,
                     candidate_features=candidate_features,rule_set=(
                         dict(id=rule_set["id"],digest=rule_set["digest"],
                              feature_versions=dict(rule_set["feature_versions"]))

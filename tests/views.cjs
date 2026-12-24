@@ -58,6 +58,10 @@ assert.ok(combined.includes('事件率（右轴）'));
 assert.ok(combined.includes('<rect')&&combined.includes('<polyline'));
 assert.ok(state.features.every(f=>f.version_id&&f.version_number>=1));
 assert.ok(state.features.every(f=>Array.isArray(f.versions)&&f.versions.length>=1));
+assert.ok(screeningFor('lr','stepwise').options.some(x=>x[0]==='lasso'));
+assert.ok(screeningFor('lr','stepwise').unavailable.some(x=>x.includes('Boruta')));
+assert.ok(!screeningFor('tree','stepwise').options.some(x=>x[0]==='stepwise'));
+assert.ok(screeningFor('tree','shap_backward').options.some(x=>x[0]==='shap_backward'));
 state=packet.states[3];chosen=new Set(state.selected);navigate(2);
 for(const key of Object.keys(init.catalog)){
  $('algo').value=key;$('algo').handlers.change({});
